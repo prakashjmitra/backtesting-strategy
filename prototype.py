@@ -8,10 +8,13 @@ class Bar:
     open: float
     close: float
 
-def run_backtest(csv_path: str = "data/SPY.csv", cash: float = 100_000.0, shares_to_buy: int = 100) -> float:
+def run_backtest(csv_path: str = "data/SPY.csv", initial_cash: float = 100_000.0, shares_to_buy: int = 100, slippage_bps: float = 2.0, commission_per_share: float = 0.005, min_commission: float = 1.0) -> float:
     df = pd.read_csv(csv_path).sort_values("date").reset_index(drop=True)
     bars = [Bar(r.date, float(r.open), float(r.close)) for r in df.itertuples(index=False)]
-    events, pending_order, shares, equity = deque(), False, 0, cash
+    events, pending_order, shares = deque(), False, 0
+    cash = initial_cash
+    gross_cash = initial_cash
+    history = []
 
     for i, bar in enumerate(bars):
         events.append(("MARKET", i, bar))
@@ -28,14 +31,24 @@ def run_backtest(csv_path: str = "data/SPY.csv", cash: float = 100_000.0, shares
             elif kind == "ORDER":
                 pending_order = True
             elif kind == "FILL":
+                raw_price = payload 
+                slip_mult = 1.0 + (slippage_bps / 10_000.0)
+                fill_price = raw_price * slip_mult
+                fee = max(min_commission, shares_to_buy * commission_per_share)
                 cost = payload * shares_to_buy
-                if cash >= cost:
-                    cash -= cost
+                notional = fill_price * shares_to_buy
+                if cash >= notional + fee:
+                    cash -= notional + fee
+                    gross_cash -= raw_price * shares_to_buy
                     shares += shares_to_buy
-        equity = cash + shares * bar.close
-
-    print(f"Final equity: ${equity:,.2f} | Cash: ${cash:,.2f} | Shares: {shares}")
-    return equity
+        net_equity = cash + shares * bar.close
+        gross_equity = gross_cash + shares * bar.close
+        history.append({"date":bar.close, "gross_equity": gross_equity, "net_equity": net_equity})
+        
+    out = pd.DataFrame(history)
+    print(f"Final Gross Equity: ${out['gross_equity'].iloc[-1]:,.2f}")
+    print(f"Final Net Equity: ${out["net_equity"].iloc[-1]:,.2f}")
+    return out
 
 if __name__ == "__main__":
     run_backtest()
