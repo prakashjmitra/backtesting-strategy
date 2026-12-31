@@ -33,6 +33,39 @@ def ma_crossover_signal(
     return None
 
 
+def zscore_mean_reversion_signal(
+    history_bars: list[Bar],
+    lookback: int = 20,
+    entry_z: float = 1.5,
+    exit_z: float = 0.25,
+) -> str | None:
+    """Point-in-time short-term z-score mean-reversion signal on close prices."""
+    if len(history_bars) < lookback:
+        return None
+
+    closes = np.array([b.close for b in history_bars[-lookback:]], dtype=float)
+    mean = float(closes.mean())
+    std = float(closes.std(ddof=1))
+    if std == 0.0 or np.isnan(std):
+        return None
+
+    z = (closes[-1] - mean) / std
+    if z <= -entry_z:
+        return "BUY"
+    if z >= exit_z:
+        return "SELL"
+    return None
+
+
+def compute_turnover(df: pd.DataFrame, initial_cash: float = 100_000.0) -> float:
+    """Total traded notional divided by average portfolio equity."""
+    if "traded_notional" not in df.columns or df.empty:
+        return 0.0
+    avg_equity = float(df["net_equity"].mean())
+    denom = avg_equity if avg_equity > 0 else initial_cash
+    return float(df["traded_notional"].sum() / denom)
+
+
 def compute_benchmark_equity(
     bars: list[Bar],
     initial_cash: float = 100_000.0,
@@ -136,10 +169,14 @@ def print_benchmark_comparison(df: pd.DataFrame, periods_per_year: int = 252) ->
 
 def run_backtest(
     csv_path: str = "data/SPY.csv",
+    strategy: str = "ma_crossover",
     initial_cash: float = 100_000.0,
     shares_per_order: int = 100,
     fast_window: int = 20,
     slow_window: int = 50,
+    z_lookback: int = 20,
+    entry_z: float = 1.5,
+    exit_z: float = 0.25,
     slippage_bps: float = 2.0,
     commission_per_share: float = 0.005,
     min_commission: float = 1.0,
@@ -168,6 +205,7 @@ def run_backtest(
     history = []
 
     for i, bar in enumerate(bars):
+        bar_notional = 0.0
         events.append(("MARKET", i, bar))
         while events:
             kind, idx, payload = events.popleft()
@@ -177,11 +215,23 @@ def run_backtest(
                     events.append(("FILL", idx, (pending_order, payload.open)))
                     pending_order = None
 
-                signal = ma_crossover_signal(
-                    bars[: idx + 1],
-                    fast=fast_window,
-                    slow=slow_window,
-                )
+                history_slice = bars[: idx + 1]
+                if strategy == "ma_crossover":
+                    signal = ma_crossover_signal(
+                        history_slice,
+                        fast=fast_window,
+                        slow=slow_window,
+                    )
+                elif strategy == "mean_reversion":
+                    signal = zscore_mean_reversion_signal(
+                        history_slice,
+                        lookback=z_lookback,
+                        entry_z=entry_z,
+                        exit_z=exit_z,
+                    )
+                else:
+                    raise ValueError(f"Unknown strategy: {strategy}")
+
                 if signal == "BUY" and shares == 0:
                     events.append(("SIGNAL", idx, "BUY"))
                 elif signal == "SELL" and shares > 0:
@@ -209,6 +259,7 @@ def run_backtest(
                         shares += qty
                         gross_cash -= raw_price * qty
                         gross_shares += qty
+                        bar_notional += notional
                         fills += 1
                 elif side == "SELL":
                     fill_price = raw_price * (1.0 - slip)
@@ -218,6 +269,7 @@ def run_backtest(
                         shares -= qty
                         gross_cash += raw_price * qty
                         gross_shares -= qty
+                        bar_notional += proceeds
                         fills += 1
 
         net_equity = cash + shares * bar.close
@@ -226,6 +278,7 @@ def run_backtest(
             {
                 "date": bar.date,
                 "shares": shares,
+                "traded_notional": bar_notional,
                 "gross_equity": gross_equity,
                 "net_equity": net_equity,
                 "benchmark_equity": bench_equity[i],
@@ -234,8 +287,10 @@ def run_backtest(
 
     out = pd.DataFrame(history)
     if verbose:
+        turnover = compute_turnover(out, initial_cash=initial_cash)
         print(
-            f"Fills: {fills} | Final Gross: ${out['gross_equity'].iloc[-1]:,.2f} | "
+            f"[{strategy}] Fills: {fills} | Turnover: {turnover:.2f}x | "
+            f"Final Gross: ${out['gross_equity'].iloc[-1]:,.2f} | "
             f"Final Net: ${out['net_equity'].iloc[-1]:,.2f} | "
             f"Final Bench: ${out['benchmark_equity'].iloc[-1]:,.2f}"
         )
