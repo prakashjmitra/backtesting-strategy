@@ -10,6 +10,29 @@ class Bar:
     open: float
     close: float
 
+
+def ma_crossover_signal(
+    history_bars: list[Bar],
+    fast: int = 20,
+    slow: int = 50,
+) -> str | None:
+    """Point-in-time MA crossover using only bars up to current index i."""
+    if len(history_bars) < slow + 1:
+        return None
+
+    closes = np.array([b.close for b in history_bars], dtype=float)
+    prev_fast = closes[-fast - 1 : -1].mean()
+    prev_slow = closes[-slow - 1 : -1].mean()
+    curr_fast = closes[-fast:].mean()
+    curr_slow = closes[-slow:].mean()
+
+    if prev_fast <= prev_slow and curr_fast > curr_slow:
+        return "BUY"
+    if prev_fast >= prev_slow and curr_fast < curr_slow:
+        return "SELL"
+    return None
+
+
 def compute_benchmark_equity(
     bars: list[Bar],
     initial_cash: float = 100_000.0,
@@ -41,48 +64,6 @@ def compute_benchmark_equity(
         curve.append(cash + shares * bar.close)
 
     return curve
-
-
-def print_benchmark_comparison(df: pd.DataFrame, periods_per_year: int = 252) -> None:
-    bench = df["benchmark_equity"].astype(float)
-    bench_ret = bench.iloc[-1] / bench.iloc[0] - 1.0
-    bench_cagr = annualized_return(bench, periods_per_year=periods_per_year)
-    bench_sharpe = sharpe_ratio(bench, periods_per_year=periods_per_year)
-    bench_dd = max_drawdown(bench)
-
-    print(
-        f"Bench | Total: {bench_ret:7.2%} | CAGR: {bench_cagr:7.2%} | "
-        f"Sharpe: {bench_sharpe:6.2f} | Max DD: {bench_dd:7.2%}"
-    )
-
-    for col in ("gross_equity", "net_equity"):
-        eq = df[col].astype(float)
-        ret = eq.iloc[-1] / eq.iloc[0] - 1.0
-        cagr = annualized_return(eq, periods_per_year=periods_per_year)
-        sr = sharpe_ratio(eq, periods_per_year=periods_per_year)
-        dd = max_drawdown(eq)
-        label = col.replace("_equity", "").capitalize()
-        print(
-            f"{label:5s} vs Bench | Rel Ret: {ret - bench_ret:+7.2%} | "
-            f"CAGR Diff: {cagr - bench_cagr:+7.2%} | Excess Sharpe: {sr - bench_sharpe:+6.2f} | "
-            f"DD Diff (Strat - Bench): {dd - bench_dd:+7.2%}"
-        )
-def ma_crossover_signal(history_bars: list[Bar], fast: int = 20, slow: int = 50) -> str | None:
-    """Point-in-time MA crossover using only bars up to current index i."""
-    if len(history_bars) < slow + 1:
-        return None
-
-    closes = np.array([b.close for b in history_bars], dtype=float)
-    prev_fast = closes[-fast - 1 : -1].mean()
-    prev_slow = closes[-slow - 1 : -1].mean()
-    curr_fast = closes[-fast:].mean()
-    curr_slow = closes[-slow:].mean()
-
-    if prev_fast <= prev_slow and curr_fast > curr_slow:
-        return "BUY"
-    if prev_fast >= prev_slow and curr_fast < curr_slow:
-        return "SELL"
-    return None
 
 
 def annualized_return(equity: pd.Series, periods_per_year: int = 252) -> float:
@@ -127,6 +108,32 @@ def print_metrics(df: pd.DataFrame, periods_per_year: int = 252) -> None:
         print(f"{label:5s} | CAGR: {cagr:7.2%} | Sharpe: {sr:6.2f} | Max DD: {mdd:7.2%}")
 
 
+def print_benchmark_comparison(df: pd.DataFrame, periods_per_year: int = 252) -> None:
+    bench = df["benchmark_equity"].astype(float)
+    bench_ret = bench.iloc[-1] / bench.iloc[0] - 1.0
+    bench_cagr = annualized_return(bench, periods_per_year=periods_per_year)
+    bench_sharpe = sharpe_ratio(bench, periods_per_year=periods_per_year)
+    bench_dd = max_drawdown(bench)
+
+    print(
+        f"Bench | Total: {bench_ret:7.2%} | CAGR: {bench_cagr:7.2%} | "
+        f"Sharpe: {bench_sharpe:6.2f} | Max DD: {bench_dd:7.2%}"
+    )
+
+    for col in ("gross_equity", "net_equity"):
+        eq = df[col].astype(float)
+        ret = eq.iloc[-1] / eq.iloc[0] - 1.0
+        cagr = annualized_return(eq, periods_per_year=periods_per_year)
+        sr = sharpe_ratio(eq, periods_per_year=periods_per_year)
+        dd = max_drawdown(eq)
+        label = col.replace("_equity", "").capitalize()
+        print(
+            f"{label:5s} vs Bench | Rel Ret: {ret - bench_ret:+7.2%} | "
+            f"CAGR Diff: {cagr - bench_cagr:+7.2%} | Excess Sharpe: {sr - bench_sharpe:+6.2f} | "
+            f"DD Diff (Strat - Bench): {dd - bench_dd:+7.2%}"
+        )
+
+
 def run_backtest(
     csv_path: str = "data/SPY.csv",
     initial_cash: float = 100_000.0,
@@ -136,12 +143,22 @@ def run_backtest(
     slippage_bps: float = 2.0,
     commission_per_share: float = 0.005,
     min_commission: float = 1.0,
+    verbose: bool = True,
 ) -> pd.DataFrame:
     df = pd.read_csv(csv_path).sort_values("date").reset_index(drop=True)
     bars = [Bar(r.date, float(r.open), float(r.close)) for r in df.itertuples(index=False)]
 
+    bench_equity = compute_benchmark_equity(
+        bars=bars,
+        initial_cash=initial_cash,
+        shares_to_buy=shares_per_order,
+        slippage_bps=slippage_bps,
+        commission_per_share=commission_per_share,
+        min_commission=min_commission,
+    )
+
     events: deque[tuple[str, int, object]] = deque()
-    pending_order: tuple[str, int] | None = None  # (side, qty)
+    pending_order: tuple[str, int] | None = None
 
     cash = initial_cash
     gross_cash = initial_cash
@@ -160,7 +177,11 @@ def run_backtest(
                     events.append(("FILL", idx, (pending_order, payload.open)))
                     pending_order = None
 
-                signal = ma_crossover_signal(bars[: idx + 1], fast=fast_window, slow=slow_window)
+                signal = ma_crossover_signal(
+                    bars[: idx + 1],
+                    fast=fast_window,
+                    slow=slow_window,
+                )
                 if signal == "BUY" and shares == 0:
                     events.append(("SIGNAL", idx, "BUY"))
                 elif signal == "SELL" and shares > 0:
@@ -201,14 +222,6 @@ def run_backtest(
 
         net_equity = cash + shares * bar.close
         gross_equity = gross_cash + gross_shares * bar.close
-        bench_equity = compute_benchmark_equity(
-        bars=bars,
-        initial_cash=initial_cash,
-        shares_to_buy=shares_per_order,
-        slippage_bps=slippage_bps,
-        commission_per_share=commission_per_share,
-        min_commission=min_commission,
-        )
         history.append(
             {
                 "date": bar.date,
@@ -220,9 +233,14 @@ def run_backtest(
         )
 
     out = pd.DataFrame(history)
-    print(f"Fills: {fills} | Final Gross: ${out['gross_equity'].iloc[-1]:,.2f} | Final Net: ${out['net_equity'].iloc[-1]:,.2f} | Final Bench: ${out['benchmark_equity'].iloc[-1]:,.2f}")
-    print_metrics(out)
-    print_benchmark_comparison(out)
+    if verbose:
+        print(
+            f"Fills: {fills} | Final Gross: ${out['gross_equity'].iloc[-1]:,.2f} | "
+            f"Final Net: ${out['net_equity'].iloc[-1]:,.2f} | "
+            f"Final Bench: ${out['benchmark_equity'].iloc[-1]:,.2f}"
+        )
+        print_metrics(out)
+        print_benchmark_comparison(out)
     return out
 
 
