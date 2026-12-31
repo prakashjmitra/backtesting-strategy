@@ -1,9 +1,4 @@
-from prototype import (
-    annualized_return,
-    max_drawdown,
-    run_backtest,
-    sharpe_ratio,
-)
+from backtester import annualized_return, max_drawdown, run_backtest, sharpe_ratio
 
 
 def main() -> None:

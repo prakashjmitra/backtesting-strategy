@@ -2,7 +2,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from prototype import (
+from backtester import (
     Bar,
     ma_crossover_signal,
     run_backtest,
