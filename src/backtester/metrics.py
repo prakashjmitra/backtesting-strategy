@@ -77,3 +77,55 @@ def print_benchmark_comparison(df: pd.DataFrame, periods_per_year: int = 252) ->
             f"CAGR Diff: {cagr - bench_cagr:+7.2%} | Excess Sharpe: {sr - bench_sharpe:+6.2f} | "
             f"DD Diff (Strat - Bench): {dd - bench_dd:+7.2%}"
         )
+def summarize_trades(trades_df: pd.DataFrame) -> dict[str, float]:
+    """Summarize completed round-trip trades with win rate, profit factor, and holding period."""
+    if trades_df is None or trades_df.empty:
+        return {
+            "trade_count": 0.0,
+            "win_rate": 0.0,
+            "profit_factor": 0.0,
+            "avg_holding_bars": 0.0,
+            "total_gross_pnl": 0.0,
+            "total_net_pnl": 0.0,
+            "total_cost_drag": 0.0,
+        }
+
+    net_pnl = trades_df["net_pnl"].astype(float)
+    gross_pnl = trades_df["gross_pnl"].astype(float)
+    cost_drag = trades_df["cost_drag"].astype(float)
+
+    wins = net_pnl[net_pnl > 0.0]
+    losses = net_pnl[net_pnl < 0.0]
+
+    gross_wins = float(wins.sum()) if not wins.empty else 0.0
+    gross_losses = float(losses.abs().sum()) if not losses.empty else 0.0
+
+    if gross_losses > 0.0:
+        profit_factor = gross_wins / gross_losses
+    elif gross_wins > 0.0:
+        profit_factor = float("inf")
+    else:
+        profit_factor = 0.0
+
+    return {
+        "trade_count": float(len(trades_df)),
+        "win_rate": float((net_pnl > 0.0).mean()),
+        "profit_factor": float(profit_factor),
+        "avg_holding_bars": float(trades_df["holding_bars"].astype(float).mean()),
+        "total_gross_pnl": float(gross_pnl.sum()),
+        "total_net_pnl": float(net_pnl.sum()),
+        "total_cost_drag": float(cost_drag.sum()),
+    }
+
+
+def print_trade_summary(trades_df: pd.DataFrame) -> None:
+    stats = summarize_trades(trades_df)
+    pf_display = "inf" if np.isinf(stats["profit_factor"]) else f"{stats['profit_factor']:.2f}"
+    print(
+        f"Trades: {int(stats['trade_count'])} | "
+        f"Win Rate: {stats['win_rate']:6.2%} | "
+        f"Profit Factor: {pf_display:>5s} | "
+        f"Avg Hold: {stats['avg_holding_bars']:5.1f} bars | "
+        f"Net PnL: ${stats['total_net_pnl']:9.2f} | "
+        f"Drag: ${stats['total_cost_drag']:7.2f}"
+    )
